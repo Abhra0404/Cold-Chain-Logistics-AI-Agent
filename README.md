@@ -126,6 +126,7 @@ flowchart LR
 │   └── prompts/
 │       └── system_prompt.txt
 ├── .env.example
+├── .gitignore
 ├── compose.yaml
 ├── LICENSE
 ├── README.md
@@ -354,6 +355,6 @@ Confirm that the setup script ran in the configured database, set the `fde_agent
 
 Additional project material is available in:
 
-- [Business presentation](<business_solution/FDE-YT-Project-Business-Presentation.pdf>)
-- [Technical Design Document](<business_solution/Technical Design Document (TDD)_ Cold-Chain Logistics AI-Assistant.pdf>)
+- [Business presentation](<docs/FDE-YT-Project-Business-Presentation.pdf>)
+- [Technical Design Document](<docs/Technical Design Document (TDD)_ Cold-Chain Logistics AI-Assistant.pdf>)
 - [Phased setup instructions](<docs/instrutions.md>)
