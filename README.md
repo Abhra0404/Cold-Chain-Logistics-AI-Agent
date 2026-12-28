@@ -12,7 +12,7 @@ Cold-chain failures can cause spoilage, regulatory exposure, missed delivery win
 
 The agent:
 
-- Queries an authorized fleet telemetry view rather than the raw legacy database
+- Queries an authorized fleet telemetry view rather than the raw source table
 - Retrieves live corridor temperature and wind conditions
 - Searches local cold-chain SOP sections for operational guidance
 - Produces a concise executive summary and action plan
@@ -33,15 +33,15 @@ The agent:
 
 ### Security & Audit View
 
-- Admin-authenticated review of `FDE_VIEWS.AgentAuditLog`
+- Admin-authenticated review of `fde_views.agent_audit_log`
 - Session-level execution trace
 - Graph-node and tool-call history
 - Timestamped payload and response records
 
 ### Enterprise Controls
 
-- Read-only agent access to `VW_ACTIVE_FLEET`
-- Explicit denial of legacy fleet table access
+- Read-only agent access to `fde_views.vw_active_fleet`
+- Explicit denial of raw fleet table access
 - SQL mutation blocking for the agent login
 - Session-scoped LangGraph state
 - Separate local and OpenAI embedding indexes
@@ -62,11 +62,11 @@ flowchart LR
     T --> WX[Open-Meteo Corridor Tool]
     T --> SOP[SOP Compliance Tool]
 
-    SQL --> V[FDE_VIEWS.VW_ACTIVE_FLEET]
+    SQL --> V[fde_views.vw_active_fleet]
     WX --> API[Live Weather API]
     SOP --> DOC[Local SOP Documents]
 
-    G --> A[FDE_VIEWS.AgentAuditLog]
+    G --> A[fde_views.agent_audit_log]
 ```
 
 ### Agent Flow
@@ -88,8 +88,8 @@ flowchart LR
 | Agent orchestration | LangGraph |
 | LLM integration | OpenAI-compatible APIs |
 | Reasoner options | OpenAI, DeepSeek, or local Ollama |
-| Telemetry database | Microsoft SQL Server |
-| Database access | SQLAlchemy and pyodbc |
+| Telemetry database | PostgreSQL 16 |
+| Database access | SQLAlchemy and Psycopg 3 |
 | Vector ingestion | Pinecone and LangChain |
 | Embeddings | Hugging Face BGE-M3 or OpenAI embeddings |
 | Live corridor data | Open-Meteo |
@@ -106,12 +106,15 @@ flowchart LR
 │   ├── ui.py                 # Streamlit console and audit interface
 │   ├── orchestrator.py       # LangGraph agent and state machine
 │   ├── agent_tools.py        # SQL, weather, and SOP tools
+│   ├── database.py           # PostgreSQL engine configuration
 │   └── prompts/
 │       └── system_prompt.txt # Operational output contract
 ├── scripts/
-│   ├── ingest_legacy_data.py # CSV to legacy SQL table ingestion
+│   ├── ingest_legacy_data.py # CSV to PostgreSQL ingestion
 │   ├── ingest_sop_pinecone.py # SOP document parsing and vector ingestion
 │   └── setup_security_and_view.sql
+├── compose.yaml              # ARM64-compatible local PostgreSQL service
+├── .env.example              # Local configuration template
 ├── data/
 │   ├── raw/                  # Source fleet dataset
 │   ├── policy/               # Cold-chain SOP documents
@@ -129,9 +132,8 @@ flowchart LR
 Before running the system, prepare:
 
 - Python 3.12
-- Microsoft SQL Server
-- Microsoft ODBC Driver 18 for SQL Server
-- Docker, if SQL Server will run locally in a container
+- Docker Desktop for Apple Silicon (or another ARM64-compatible Docker runtime)
+- PostgreSQL 16 (the included Compose service uses the official ARM64 image)
 - A Pinecone API key for vector ingestion
 - One supported reasoner configuration:
   - OpenAI
@@ -144,9 +146,18 @@ For the local BGE-M3 embedding path, the model may require an internet connectio
 
 ## Configuration
 
-Create a `.env` file in the project root.
+Copy `.env.example` to `.env` and replace the database passwords and API-key placeholders. If you already have a `.env`, merge the PostgreSQL settings into it rather than overwriting it.
 
 ```dotenv
+# PostgreSQL
+DB_HOST=localhost
+DB_PORT=5432
+DB_NAME=cold_chain
+DB_ADMIN_USER=postgres
+DB_ADMIN_PASSWORD=your-strong-local-admin-password
+DB_AGENT_USER=fde_agent
+DB_AGENT_PASSWORD=your-different-agent-password
+
 # Reasoner
 Agent_llm=OLLAMA
 OLLAMA_MODEL=qwen3:8b
@@ -161,19 +172,9 @@ Local_Embedding_Model=BAAI/bge-m3
 
 # Pinecone
 PINECONE_API_KEY=your-pinecone-api-key
-
-# SQL Server
-SQL_SERVER_HOST=localhost
-SQL_SERVER_PORT=1433
-
-SQL_ADMIN_USER=sa
-SQL_ADMIN_PASSWORD=your-admin-password
-
-SQL_AGENT_USER=USR_FDE_RO
-SQL_AGENT_PASSWORD=your-agent-password
 ```
 
-> Use one pair of SQL administrator variables consistently. The SQL ingestion script and the Streamlit audit view both read `SQL_ADMIN_USER` and `SQL_ADMIN_PASSWORD`.
+The Compose service uses the administrator settings to initialize PostgreSQL. The application connects as `DB_AGENT_USER`; the audit view asks for the administrator credentials. Keep `DB_AGENT_USER` set to `fde_agent` to match the role and grants in the setup script.
 
 ### Reasoner Modes
 
@@ -212,20 +213,16 @@ python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-### 2. Start SQL Server
+### 2. Start PostgreSQL
 
-Using Docker:
+The PostgreSQL image supports Apple Silicon natively. Start the local database with:
 
-```bash
-docker run \
-  -e "ACCEPT_EULA=Y" \
-  -e "MSSQL_SA_PASSWORD=your-strong-sa-password" \
-  -p 1433:1433 \
-  --name legacy-mssql \
-  -d mcr.microsoft.com/mssql/server:2022-latest
+```sh
+docker compose up -d db
+docker compose ps
 ```
 
-Then run `scripts/setup_security_and_view.sql` after ingesting the fleet data.
+The database port is bound to `127.0.0.1` and its data is persisted in a Docker volume.
 
 ### 3. Load fleet telemetry
 
@@ -233,30 +230,30 @@ Then run `scripts/setup_security_and_view.sql` after ingesting the fleet data.
 python scripts/ingest_legacy_data.py
 ```
 
-This loads the fleet CSV into `dbo.TBL_SC_FLEET_HIST_RAW`.
+This loads the fleet CSV into the restricted `data_private.fleet_history_raw` schema.
 
 ### 4. Configure the database security layer
 
-Execute:
+Apply the view, audit table, and read-only agent role:
 
-```text
-scripts/setup_security_and_view.sql
+```sh
+docker compose exec -T db psql -U postgres -d cold_chain \
+  < scripts/setup_security_and_view.sql
 ```
 
-The script creates:
+If you changed `DB_ADMIN_USER` or `DB_NAME`, use those values instead of `postgres` and `cold_chain`. Set the agent role’s password interactively:
 
-- `FDE_VIEWS.VW_ACTIVE_FLEET`
-- `USR_FDE_RO` read-only agent login
-- Explicit denies against the legacy table and DDL operations
+```sh
+docker compose exec db psql -U postgres -d cold_chain
+```
 
-Verify access with a SQL client:
+At the `psql` prompt, run `\password fde_agent`, enter the same value as `DB_AGENT_PASSWORD`, then run `\q`.
+
+Verify the role can read the view but cannot read the underlying table:
 
 ```sql
--- Allowed
-SELECT TOP 5 * FROM FDE_VIEWS.VW_ACTIVE_FLEET;
-
--- Denied for USR_FDE_RO
-SELECT TOP 5 * FROM dbo.TBL_SC_FLEET_HIST_RAW;
+SELECT * FROM fde_views.vw_active_fleet LIMIT 5;
+SELECT * FROM data_private.fleet_history_raw LIMIT 5; -- Permission denied
 ```
 
 ### 5. Ingest SOP policy data
@@ -272,20 +269,7 @@ The ingestion script:
 - Uses document hashes to skip unchanged files
 - Purges stale Pinecone vectors when a source file is removed
 
-### 6. Create the audit table
-
-```sql
-CREATE TABLE FDE_VIEWS.AgentAuditLog (
-    LogID INT IDENTITY(1,1) PRIMARY KEY,
-    Timestamp DATETIME DEFAULT GETDATE(),
-    SessionID VARCHAR(50),
-    NodeExecuted VARCHAR(50),
-    ToolName VARCHAR(100),
-    Content NVARCHAR(MAX)
-);
-
-GRANT INSERT ON FDE_VIEWS.AgentAuditLog TO USR_FDE_RO;
-```
+The setup script also creates `fde_views.agent_audit_log` and grants the agent role insert-only access.
 
 ---
 
@@ -334,10 +318,11 @@ The agent is instructed to return:
 
 ## Audit and Security Model
 
-The application separates responsibilities:
+The PostgreSQL roles separate responsibilities:
 
-- **Agent login:** Read access to the fleet semantic view; insert access to the audit table
-- **Legacy database:** Raw source table is explicitly denied to the agent login
+- **`fde_agent`:** Read access to the fleet view and insert access to the audit table
+- **`data_private`:** Raw source table access is revoked from the agent role
+- **Database administrator:** Used for ingestion, setup, and the audit console
 - **Admin console:** Requires separate administrator credentials
 - **Audit trail:** Records session ID, LangGraph node, tool name, timestamp, and payload
 - **Chat state:** Uses a unique Streamlit session and LangGraph thread ID
@@ -372,9 +357,18 @@ python3 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
 
-sudo ACCEPT_EULA=Y apt-get install -y msodbcsql18 unixodbc-dev
 streamlit run src/ui.py --server.port=8501 --server.address=0.0.0.0
 ```
+
+Configure the deployed app’s `DB_HOST`, `DB_PORT`, `DB_NAME`, and agent credentials to point to a reachable PostgreSQL instance. Restrict database network access to the application host.
+
+### PostgreSQL connection is refused
+
+Check `docker compose ps`, verify `DB_HOST=localhost` and `DB_PORT=5432` for a local app, and confirm the container health check passes.
+
+### Agent login is denied
+
+Confirm that the setup script ran in the configured database, set the `fde_agent` password with `\password`, and that it matches `DB_AGENT_PASSWORD`.
 
 ---
 
