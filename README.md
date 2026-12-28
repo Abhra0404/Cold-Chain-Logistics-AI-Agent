@@ -101,26 +101,35 @@ flowchart LR
 
 ```text
 .
-├── src/
-│   ├── ui.py                 # Streamlit console and audit interface
-│   ├── orchestrator.py       # LangGraph agent and state machine
-│   ├── agent_tools.py        # SQL, weather, and SOP tools
-│   ├── database.py           # PostgreSQL engine configuration
-│   └── prompts/
-│       └── system_prompt.txt # Operational output contract
-├── scripts/
-│   ├── ingest_legacy_data.py # CSV to PostgreSQL ingestion
-│   ├── ingest_sop_pinecone.py # SOP document parsing and vector ingestion
-│   └── setup_security_and_view.sql
-├── compose.yaml              # ARM64-compatible local PostgreSQL service
-├── .env.example              # Local configuration template
+├── .streamlit/
+│   └── config.toml
 ├── data/
-│   ├── raw/                  # Source fleet dataset
-│   ├── policy/               # Cold-chain SOP documents
-│   ├── source/               # Source metadata
-│   └── cache/                # Incremental ingestion hashes
-├── business_solution/        # Business presentation and TDD
-└── docs/                     # Project instructions
+│   ├── policy/
+│   │   └── Cold_Chain_Incident_SOP_v2.md
+│   ├── raw/
+│   │   └── dynamic_supply_chain_logistics_dataset.csv
+│   └── source/
+│       └── data.txt
+├── docs/
+│   ├── FDE-YT-Project-Business-Presentation.pdf
+│   ├── Technical Design Document (TDD)_ Cold-Chain Logistics AI-Assistant.pdf
+│   └── instructions.md
+├── scripts/
+│   ├── ingest_legacy_data.py
+│   ├── ingest_sop_pinecone.py
+│   └── setup_security_and_view.sql
+├── src/
+│   ├── agent_tools.py
+│   ├── database.py
+│   ├── orchestrator.py
+│   ├── ui.py
+│   └── prompts/
+│       └── system_prompt.txt
+├── .env.example
+├── compose.yaml
+├── LICENSE
+├── README.md
+└── requirements.txt
 ```
 
 ---
