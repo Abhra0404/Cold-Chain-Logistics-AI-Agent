@@ -93,7 +93,6 @@ flowchart LR
 | Vector ingestion | Pinecone and LangChain |
 | Embeddings | Hugging Face BGE-M3 or OpenAI embeddings |
 | Live corridor data | Open-Meteo |
-| Deployment | Ubuntu, systemd, GitHub Actions |
 | Language | Python 3.12 |
 
 ---
@@ -121,8 +120,7 @@ flowchart LR
 │   ├── source/               # Source metadata
 │   └── cache/                # Incremental ingestion hashes
 ├── business_solution/        # Business presentation and TDD
-├── docs/                     # Phased deployment instructions
-└── .github/workflows/         # Manual deployment workflow
+└── docs/                     # Project instructions
 ```
 
 ---
@@ -331,36 +329,7 @@ Do not place real credentials in source control. `.env` is excluded by `.gitigno
 
 ---
 
-## Deployment
-
-The repository includes a manual GitHub Actions workflow for SSH deployment to EC2.
-
-Required GitHub environment secrets:
-
-| Secret | Purpose |
-|---|---|
-| `EC2_HOST` | EC2 public host or IP |
-| `EC2_USER` | SSH user |
-| `EC2_SSH_KEY` | Private SSH key |
-
-The workflow deploys from `main` and restarts the `streamlit` systemd service.
-
-For a manual Ubuntu deployment:
-
-```bash
-sudo apt update
-sudo apt install -y python3-pip python3-venv git
-
-git clone <your-repository-url>
-cd cold-chain-logistics-ai-agent
-python3 -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
-
-streamlit run src/ui.py --server.port=8501 --server.address=0.0.0.0
-```
-
-Configure the deployed app’s `DB_HOST`, `DB_PORT`, `DB_NAME`, and agent credentials to point to a reachable PostgreSQL instance. Restrict database network access to the application host.
+## Troubleshooting
 
 ### PostgreSQL connection is refused
 

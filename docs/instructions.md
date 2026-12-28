@@ -134,7 +134,3 @@ docker compose stop db
 ```
 
 The named `postgres_data` volume preserves the database between starts. To remove the local database and its data permanently, use `docker compose down -v`.
-
-## Remote deployment
-
-For deployment, point the app’s `DB_HOST`, `DB_PORT`, `DB_NAME`, and database credentials to a reachable PostgreSQL instance. Restrict database ingress to the application host; do not expose PostgreSQL publicly.
