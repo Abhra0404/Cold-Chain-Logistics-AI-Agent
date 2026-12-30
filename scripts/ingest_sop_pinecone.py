@@ -167,7 +167,7 @@ for pattern in target_patterns:
 
 print(f"Found {len(current_files)} policy file(s) in {policy_dir}...")
 
-updated_cache = {}
+updated_cache = hash_cache.copy()
 cache_modified = False
 
 cached_filenames = set(hash_cache.keys())
@@ -178,6 +178,7 @@ for deleted_file in deleted_files:
     print(f"🗑️ Detected deleted file: {deleted_file}. Purging from Pinecone...")
     try:
         index_client.delete(filter={"source_file": {"$eq": deleted_file}})
+        updated_cache.pop(deleted_file, None)
         cache_modified = True
     except Exception as e:
         print(f"  ❌ Failed to purge {deleted_file}: {e}")
@@ -185,7 +186,6 @@ for deleted_file in deleted_files:
 for file_name, file_path in current_files.items():
     file_bytes = file_path.read_bytes()
     file_hash = hashlib.md5(file_bytes).hexdigest()
-    updated_cache[file_name] = file_hash
     
     if hash_cache.get(file_name) == file_hash:
         print(f"✨ Skipped (Unchanged): {file_name}")
@@ -195,10 +195,7 @@ for file_name, file_path in current_files.items():
     cache_modified = True
     
     try:
-        try:
-            index_client.delete(filter={"source_file": {"$eq": file_name}})
-        except Exception:
-            pass 
+        index_client.delete(filter={"source_file": {"$eq": file_name}})
         
         chunks = parse_and_chunk_document(file_path)
         if not chunks:
@@ -220,15 +217,17 @@ for file_name, file_path in current_files.items():
             batch_docs = chunks[i : i + batch_size]
             batch_ids = explicit_ids[i : i + batch_size]
             vector_store.add_documents(documents=batch_docs, ids=batch_ids)
+
+        updated_cache[file_name] = file_hash
+        cache_modified = True
             
     except Exception as e:
         print(f"❌ Error during ingestion of {file_name}: {e}")
-        updated_cache.pop(file_name, None)
 
 # ==========================================
 # 6. SYNC HASH CACHE
 # ==========================================
-if cache_modified:
+if cache_modified or updated_cache != hash_cache:
     with open(HASH_CACHE_FILE, "w") as f:
         json.dump(updated_cache, f, indent=4)
     print("✅ Ingestion & cache update complete.")

@@ -29,8 +29,8 @@ from src.database import create_database_engine
 # ==========================================
 log_engine = create_database_engine()
 
-def write_audit_log(session_id, node_name, tool_name, content):
-    """Silently writes agent execution traces to the SQL audit table using agent permissions."""
+def write_audit_log(session_id, node_name, tool_name, content) -> bool:
+    """Write an execution trace and surface failures in the UI."""
     try:
         with log_engine.connect() as conn:
             conn.execute(text("""
@@ -44,8 +44,11 @@ def write_audit_log(session_id, node_name, tool_name, content):
                 "content": content
             })
             conn.commit()
+        return True
     except Exception as e:
-        print(f"Audit Log Failed (Silent): {e}")
+        print(f"Audit log write failed: {e}")
+        st.error("This interaction could not be fully recorded in the audit log.")
+        return False
 
 # ==========================================
 # 3. PAGE CONFIGURATION & ENTERPRISE THEME
@@ -139,7 +142,11 @@ if app_mode == "🧊 Dispatch Console":
                 for event in events:
                     for node_name, node_state in event.items():
                         
-                        if node_name == "reasoner":
+                        if node_name in {
+                            "telemetry_reasoner",
+                            "weather_reasoner",
+                            "sop_reasoner",
+                        }:
                             latest_msg = node_state["messages"][-1]
                             
                             # A. Intercept Tool Call Requests (Inputs)
@@ -158,24 +165,25 @@ if app_mode == "🧊 Dispatch Console":
                                     
                                     write_audit_log(
                                         session_id=st.session_state.thread_id,
-                                        node_name="reasoner",
+                                        node_name=node_name,
                                         tool_name=tool_call['name'],
                                         content=json.dumps(tool_call['args'])
                                     )
                             
-                            # B. Intercept Final Generation
+                        elif node_name == "final_reasoner":
+                            latest_msg = node_state["messages"][-1]
                             if latest_msg.content:
                                 final_response = latest_msg.content
                                 status.update(label="📝 Generating Operational Resolution Report...")
                                 
                                 write_audit_log(
                                     session_id=st.session_state.thread_id,
-                                    node_name="reasoner_final",
+                                    node_name=node_name,
                                     tool_name="LLM Text Synthesis",
                                     content=final_response
                                 )
                                 
-                        elif node_name == "tools":
+                        elif node_name.endswith("_tool"):
                             status.update(label="🔧 Executing Enterprise Subsystem Tools...")
                             for msg in node_state.get("messages", []):
                                 if isinstance(msg, ToolMessage):
@@ -190,7 +198,7 @@ if app_mode == "🧊 Dispatch Console":
                                     
                                     write_audit_log(
                                         session_id=st.session_state.thread_id,
-                                        node_name="tools",
+                                        node_name=node_name,
                                         tool_name=msg.name,
                                         content=msg.content
                                     )

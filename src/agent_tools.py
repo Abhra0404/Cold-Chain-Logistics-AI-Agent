@@ -1,6 +1,7 @@
 import os
 import sys
 import requests
+from functools import lru_cache
 from pathlib import Path
 from dotenv import load_dotenv
 from sqlalchemy import text
@@ -25,55 +26,31 @@ from src.database import create_database_engine
 PINECONE_API_KEY = os.getenv("PINECONE_API_KEY")
 
 
-def get_cached_huggingface_embeddings(model_name: str):
-    """
-    Loads and locks the HuggingFace model weights into the machine's global RAM.
-    If called again during any subsequent script rerun, it returns instantly.
-    """
-    import streamlit as st
-    
-    # We wrap the inner call with st.cache_resource dynamically 
-    @st.cache_resource(show_spinner=False)
-    def _load_model(name: str):
-        print(f"🧠 MEMORY SEED: Permanently caching local model [{name}] in global RAM...")
-        from langchain_huggingface import HuggingFaceEmbeddings
-        return HuggingFaceEmbeddings(
-            model_name=name,
-            model_kwargs={'device': 'cpu'}
-        )
-    return _load_model(model_name)
-
 EMBEDDINGS_MODEL_SETTING = os.getenv("Embeddings_model", "LOCAL").strip().upper()
 
 db_engine = create_database_engine()
 
-if not PINECONE_API_KEY:
-    raise ValueError("CRITICAL: Ensure PINECONE_API_KEY is present in your active .env profile.")
 
-if EMBEDDINGS_MODEL_SETTING == "OPENAI":
-    print("🤖 Mode: Connecting to Cloud OpenAI Index (1536 Dim Space)...")
-    embeddings = OpenAIEmbeddings()
-    INDEX_NAME = "fde-sop-index-openai"
-else :
-    local_model_target = os.getenv("Local_Embedding_Model", "BAAI/bge-m3").strip()
-    
-    print(f"🤗 Mode: Connecting to Local Fallback [{local_model_target}] Index (1024 Dim Space)...")
+@lru_cache(maxsize=1)
+def get_sop_retriever():
+    if not PINECONE_API_KEY:
+        raise ValueError("Set PINECONE_API_KEY to enable SOP search.")
 
-    try:
-        import streamlit as st
-        if st.runtime.exists():
-            embeddings = get_cached_huggingface_embeddings(local_model_target)
-        else:
-            from langchain_huggingface import HuggingFaceEmbeddings
-            embeddings = HuggingFaceEmbeddings(model_name=local_model_target, model_kwargs={'device': 'cpu'})
-    except ImportError:
+    if EMBEDDINGS_MODEL_SETTING == "OPENAI":
+        embeddings = OpenAIEmbeddings()
+        index_name = "fde-sop-index-openai"
+    else:
         from langchain_huggingface import HuggingFaceEmbeddings
-        embeddings = HuggingFaceEmbeddings(model_name=local_model_target, model_kwargs={'device': 'cpu'})
 
-    INDEX_NAME = "fde-sop-index-local"
+        model_name = os.getenv("Local_Embedding_Model", "BAAI/bge-m3").strip()
+        embeddings = HuggingFaceEmbeddings(
+            model_name=model_name,
+            model_kwargs={"device": "cpu"},
+        )
+        index_name = "fde-sop-index-local"
 
-vector_store = PineconeVectorStore(index_name=INDEX_NAME, embedding=embeddings)
-retriever = vector_store.as_retriever(search_kwargs={"k": 2})
+    vector_store = PineconeVectorStore(index_name=index_name, embedding=embeddings)
+    return vector_store.as_retriever(search_kwargs={"k": 2})
 
 # ==========================================
 # 2. CORE FDE AGENT TOOLS
@@ -110,12 +87,18 @@ def query_telemetry_db(sql_query: str) -> str:
         return f"Database Error: {str(e)}"
 
 @tool
-def fetch_corridor_conditions(latitude: float, longitude: float) -> str:
+def fetch_corridor_conditions(
+    latitude: float | None = None,
+    longitude: float | None = None,
+) -> str:
     """
-    Fetches real-time weather and corridor conditions from a live REST API for given GPS coordinates.
-    Provides temperature, wind speed, and computed corridor congestion index.
+    Fetches current weather for given GPS coordinates and reports a wind-based
+    weather disruption heuristic. This does not measure traffic congestion.
     """
     try:
+        if latitude is None or longitude is None:
+            return "Weather check skipped: shipment coordinates are unavailable."
+
         url = f"https://api.open-meteo.com/v1/forecast?latitude={latitude}&longitude={longitude}&current_weather=true"
         response = requests.get(url, timeout=6)
         response.raise_for_status()
@@ -124,14 +107,14 @@ def fetch_corridor_conditions(latitude: float, longitude: float) -> str:
         temp = payload.get("temperature", "N/A")
         wind = payload.get("windspeed", 0.0)
         
-        congestion_index = 8.5 if wind > 10.0 else 2.5
-        status_note = "High Transit Disruption" if wind > 10.0 else "Corridor Normal"
+        status_note = "Elevated wind risk" if wind > 10.0 else "No elevated wind risk"
         
         return (
-            f"--- LIVE CORRIDOR TELEMETRY ---\n"
+            f"--- LIVE WEATHER ---\n"
             f"Target GPS: {latitude}, {longitude}\n"
             f"External Temp: {temp}°C | Wind Speed: {wind} km/h\n"
-            f"Corridor Risk: {status_note} (Congestion Index: {congestion_index}/10)\n"
+            f"Weather disruption heuristic: {status_note} "
+            "(wind threshold only; not a traffic or congestion measurement)\n"
             f"-------------------------------"
         )
     except Exception as e:
@@ -140,31 +123,34 @@ def fetch_corridor_conditions(latitude: float, longitude: float) -> str:
 @tool
 def search_compliance_sop(query: str) -> str:
     """
-    Searches local enterprise Standard Operating Procedure (SOP) markdown files.
-    Use this to retrieve regulatory thresholds, cold-chain breach mitigations, and rerouting rules.
+    Searches the Pinecone SOP index for regulatory thresholds, cold-chain breach
+    mitigations, and rerouting rules relevant to the query.
     """
     try:
-        query_terms = set(re.findall(r"\b[a-z0-9.]+\b", query.lower()))
-        scored_sections = []
-        for source, heading, content in _local_sop_sections():
-            section_terms = set(
-                re.findall(r"\b[a-z0-9.]+\b", f"{heading}\n{content}".lower())
-            )
-            score = len(query_terms & section_terms)
-            if score:
-                scored_sections.append((score, source, heading, content))
+        documents = get_sop_retriever().invoke(query)
+        if not documents:
+            return "No matching compliance clauses found in the Pinecone SOP index."
 
-        if not scored_sections:
-            return "No matching compliance clauses found in local SOP files."
+        formatted_documents = []
+        for document in documents:
+            metadata = document.metadata
+            source = metadata.get("source_file", "Unknown source")
+            sections = [
+                metadata[key]
+                for key in ("Header_1", "Header_2", "Header_3")
+                if metadata.get(key)
+            ]
+            citation = f"[Source: {source}"
+            if sections:
+                citation += f" | Section: {' > '.join(sections)}"
+            if metadata.get("page_number"):
+                citation += f" | Page: {metadata['page_number']}"
+            citation += "]"
+            formatted_documents.append(f"{citation}\n{document.page_content}")
 
-        scored_sections.sort(key=lambda result: result[0], reverse=True)
-        formatted_context = "\n\n".join(
-            f"[Source: {source} | Section: {heading}]\n{content}"
-            for _, source, heading, content in scored_sections[:2]
-        )
-        return f"--- LOCAL COMPLIANCE SOP CONTEXT ---\n{formatted_context}\n------------------------------------"
-    except Exception as e:
-        return f"Local SOP Search Error: {str(e)}"
+        return "\n\n".join(formatted_documents)
+    except Exception as exc:
+        return f"Pinecone SOP retrieval failed: {exc}"
 
 # ==========================================
 # 3. LOCAL VERIFICATION

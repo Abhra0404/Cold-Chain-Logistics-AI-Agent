@@ -5,9 +5,9 @@ from dotenv import load_dotenv
 from typing import Annotated, TypedDict
 
 from langchain_core.messages import BaseMessage, SystemMessage
-from langgraph.graph import StateGraph, START, END
+from langgraph.graph import StateGraph, START
 from langgraph.graph.message import add_messages
-from langgraph.prebuilt import ToolNode, tools_condition
+from langgraph.prebuilt import ToolNode
 from langgraph.checkpoint.memory import MemorySaver
 
 # ==========================================
@@ -22,6 +22,9 @@ if str(project_root) not in sys.path:
 from src.agent_tools import query_telemetry_db, fetch_corridor_conditions, search_compliance_sop
 
 load_dotenv(project_root / ".env")
+
+prompt_path = project_root / "src" / "prompts" / "system_prompt.txt"
+system_prompt = SystemMessage(content=prompt_path.read_text(encoding="utf-8"))
 
 class AgentState(TypedDict):
     messages: Annotated[list[BaseMessage], add_messages]
@@ -67,24 +70,69 @@ else:  # LOCAL OLLAMA MODE
         max_tokens=1024,
     )
 
-fde_tools = [query_telemetry_db, fetch_corridor_conditions, search_compliance_sop]
-llm_with_tools = llm.bind_tools(fde_tools)
-
 # ==========================================
 # 3. GRAPH ARCHITECTURE ASSEMBLY
 # ==========================================
-def reasoning_node(state: AgentState):
-    response = llm_with_tools.invoke(state["messages"])
+def required_tool_node(state: AgentState, tool, instruction: str):
+    phase_prompt = SystemMessage(
+        content=(
+            f"{system_prompt.content}\n\n"
+            f"Current step: {instruction} "
+            "Call the available tool now; do not provide the final response yet."
+        )
+    )
+    response = llm.bind_tools([tool], tool_choice="required").invoke(
+        [phase_prompt, *state["messages"]]
+    )
+    if len(response.tool_calls) != 1 or response.tool_calls[0]["name"] != tool.name:
+        raise RuntimeError(f"The model did not call the required {tool.name} tool.")
     return {"messages": [response]}
+
+
+def final_reasoning_node(state: AgentState):
+    response = llm.invoke([system_prompt, *state["messages"]])
+    return {"messages": [response]}
+
 
 print("⚙️ Compiling LangGraph FDE Orchestrator...")
 graph_builder = StateGraph(AgentState)
-graph_builder.add_node("reasoner", reasoning_node)
-graph_builder.add_node("tools", ToolNode(fde_tools))
+graph_builder.add_node(
+    "telemetry_reasoner",
+    lambda state: required_tool_node(
+        state,
+        query_telemetry_db,
+        "Query fleet telemetry using query_telemetry_db.",
+    ),
+)
+graph_builder.add_node("telemetry_tool", ToolNode([query_telemetry_db]))
+graph_builder.add_node(
+    "weather_reasoner",
+    lambda state: required_tool_node(
+        state,
+        fetch_corridor_conditions,
+        "Check weather using coordinates from the telemetry or user question. "
+        "If unavailable, call the tool with null coordinates.",
+    ),
+)
+graph_builder.add_node("weather_tool", ToolNode([fetch_corridor_conditions]))
+graph_builder.add_node(
+    "sop_reasoner",
+    lambda state: required_tool_node(
+        state,
+        search_compliance_sop,
+        "Retrieve the relevant compliance clause using search_compliance_sop.",
+    ),
+)
+graph_builder.add_node("sop_tool", ToolNode([search_compliance_sop]))
+graph_builder.add_node("final_reasoner", final_reasoning_node)
 
-graph_builder.add_edge(START, "reasoner")
-graph_builder.add_conditional_edges("reasoner", tools_condition)
-graph_builder.add_edge("tools", "reasoner")
+graph_builder.add_edge(START, "telemetry_reasoner")
+graph_builder.add_edge("telemetry_reasoner", "telemetry_tool")
+graph_builder.add_edge("telemetry_tool", "weather_reasoner")
+graph_builder.add_edge("weather_reasoner", "weather_tool")
+graph_builder.add_edge("weather_tool", "sop_reasoner")
+graph_builder.add_edge("sop_reasoner", "sop_tool")
+graph_builder.add_edge("sop_tool", "final_reasoner")
 
 fde_agent = graph_builder.compile(checkpointer=MemorySaver())
 
@@ -97,19 +145,7 @@ if __name__ == "__main__":
     print(f"   Configured Execution: [LLM: {AGENT_LLM_SETTING}] -> [Embeddings: {os.getenv('Embeddings_model', 'LOCAL')}]")
     print("="*55 + "\n")
     
-    # Load the business-structured system prompt from the external file
-    prompt_path = project_root / "src" / "prompts" / "system_prompt.txt"
-    try:
-        with open(prompt_path, "r", encoding="utf-8") as f:
-            system_instructions = f.read()
-    except FileNotFoundError:
-        print(f"Error: Could not find {prompt_path}")
-        system_instructions = "You are a helpful AI assistant." # Basic fallback
-
-    system_prompt = SystemMessage(content=system_instructions)
-    
     thread_config = {"configurable": {"thread_id": "production_test_1"}}
-    fde_agent.invoke({"messages": [system_prompt]}, config=thread_config)
     
     while True:
         user_input = input("\nDispatcher > ")
@@ -119,9 +155,9 @@ if __name__ == "__main__":
         events = fde_agent.stream({"messages": [("user", user_input)]}, config=thread_config, stream_mode="updates")
         for event in events:
             for node_name, node_state in event.items():
-                if node_name == "tools":
-                    print("   [System] 🔄 Retrieving external data elements via ToolNode...")
-                elif node_name == "reasoner":
+                if node_name.endswith("_tool"):
+                    print(f"   [System] Executed {node_name}...")
+                elif node_name == "final_reasoner":
                     latest_msg = node_state["messages"][-1]
                     if latest_msg.content:
                         print(f"\n🤖 FDE Agent:\n{latest_msg.content}")

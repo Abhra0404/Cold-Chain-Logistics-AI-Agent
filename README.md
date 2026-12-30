@@ -13,8 +13,8 @@ Cold-chain failures can cause spoilage, regulatory exposure, missed delivery win
 The agent:
 
 - Queries an authorized fleet telemetry view rather than the raw source table
-- Retrieves live corridor temperature and wind conditions
-- Searches local cold-chain SOP sections for operational guidance
+- Retrieves current weather and a clearly labeled wind-risk heuristic
+- Retrieves relevant cold-chain SOP passages from Pinecone
 - Produces a concise executive summary and action plan
 - Records tool calls and generated responses in an auditable SQL trail
 
@@ -55,16 +55,15 @@ The agent:
 flowchart LR
     U[Dispatcher] --> UI[Streamlit Dispatch Console]
     UI --> G[LangGraph Orchestrator]
-    G --> R[LLM Reasoner]
-    R --> T{Tool Selection}
-
-    T --> SQL[SQL Telemetry Tool]
-    T --> WX[Open-Meteo Corridor Tool]
-    T --> SOP[SOP Compliance Tool]
+    G --> SQL[Telemetry Reasoner and Tool]
+    SQL --> WX[Weather Reasoner and Tool]
+    WX --> SOP[SOP Reasoner and Tool]
+    SOP --> R[Final LLM Synthesis]
 
     SQL --> V[fde_views.vw_active_fleet]
     WX --> API[Live Weather API]
-    SOP --> DOC[Local SOP Documents]
+    SOP --> P[Pinecone SOP Index]
+    DOC[Local SOP Documents] --> P
 
     G --> A[fde_views.agent_audit_log]
 ```
@@ -72,11 +71,10 @@ flowchart LR
 ### Agent Flow
 
 1. The dispatcher submits an incident question in Streamlit.
-2. LangGraph invokes the configured LLM reasoner.
-3. The reasoner chooses one or more enterprise tools.
-4. The tools return fleet, environmental, or compliance context.
-5. The reasoner synthesizes the result into an operational report.
-6. Inputs and outputs are written to the SQL audit table.
+2. LangGraph enforces telemetry, weather, and SOP retrieval in that order.
+3. Each stage uses the configured LLM to prepare the required tool call.
+4. The final reasoner synthesizes the returned context into an operational report.
+5. Tool calls and outputs are written to the SQL audit table; audit failures are surfaced in the UI.
 
 ---
 

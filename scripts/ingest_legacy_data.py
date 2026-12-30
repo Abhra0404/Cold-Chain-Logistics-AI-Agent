@@ -42,13 +42,20 @@ engine = create_database_engine(
 
 with engine.begin() as connection:
     connection.exec_driver_sql("CREATE SCHEMA IF NOT EXISTS data_private")
+    table_exists = connection.exec_driver_sql(
+        "SELECT to_regclass('data_private.fleet_history_raw')"
+    ).scalar()
+    if table_exists:
+        connection.exec_driver_sql(
+            "TRUNCATE TABLE data_private.fleet_history_raw RESTART IDENTITY"
+        )
 
 table_name = "fleet_history_raw"
 print(f"Ingesting into data_private.{table_name}...")
 df_fleet.to_sql(
     table_name,
     engine,
-    if_exists="replace",
+    if_exists="append",
     index=False,
     schema="data_private",
 )
